@@ -53,6 +53,7 @@
 #include <queue>
 #include <sstream>
 #include <unordered_map>
+#include <stack>
 
 #ifdef USE_ROBINHOOD_HASHMAP
 
@@ -316,30 +317,57 @@ value_t compressed_upper_distance_matrix::operator()(const index_t i, const inde
 
 struct sparse_distance_matrix {
 	std::vector<std::vector<index_diameter_t>> neighbors;
-
+#ifdef INORDER
+	std::vector<std::vector<index_diameter_t>> sorted_neighbors;
+#endif
 	index_t num_edges;
 
 	sparse_distance_matrix(std::vector<std::vector<index_diameter_t>>&& _neighbors,
 	                       index_t _num_edges)
-	    : neighbors(std::move(_neighbors)), num_edges(_num_edges) {}
+	    : neighbors(std::move(_neighbors)),
+#ifdef INORDER
+	      sorted_neighbors(neighbors.size()),
+#endif
+	      num_edges(_num_edges) {
+#ifdef INORDER
+		for(size_t i = 0; i < size(); i++) {
+			sorted_neighbors[i].resize(size());
+			std::copy(neighbors[i].begin(), neighbors[i].end(), sorted_neighbors[i].begin());
+			std::sort(sorted_neighbors[i].rbegin(), sorted_neighbors[i].rend(), greater_diameter_or_smaller_index<index_diameter_t>);
+		}
+#endif
+	}
 
 	template <typename DistanceMatrix>
 	sparse_distance_matrix(const DistanceMatrix& mat, const value_t threshold)
 	    : neighbors(mat.size()), num_edges(0) {
-
-		for (size_t i = 0; i < size(); ++i)
-			for (size_t j = 0; j < size(); ++j)
+#ifdef INORDER
+		sorted_neighbors.reserve(size());
+#endif
+		for (size_t i = 0; i < size(); ++i) {
+#ifdef INORDER
+			sorted_neighbors.emplace_back();
+			sorted_neighbors[i].reserve(size());
+#endif
+			for (size_t j = 0; j < size(); ++j) {
 				if (i != j) {
 					auto d = mat(i, j);
 					if (d <= threshold) {
 						++num_edges;
 #ifdef INORDER
 						neighbors[i].push_back({j, d, -1});
+						sorted_neighbors[i].push_back({j, d, -1});
 #else
 						neighbors[i].push_back({j, d});
 #endif
 					}
 				}
+			}
+#ifdef INORDER
+			std::sort(sorted_neighbors[i].rbegin(), sorted_neighbors[i].rend(),
+			          greater_diameter_or_smaller_index<index_diameter_t>);
+#endif
+		}
 	}
 
 	value_t operator()(const index_t i, const index_t j) const {
@@ -763,6 +791,203 @@ public:
 		}
 	};
 
+#ifdef INORDER
+	template<class Out>
+	const Out neighborhood(value_t threshold, index_t vertex,
+													  Out out) const {
+		for(index_t i = 0; i < n; i++) {
+			if(dist(i, vertex) < threshold)
+				*out++ = i;
+		}
+		return out;
+	}
+
+	class intersection_top_coboundary_enumerator {
+	public:
+		std::vector<index_t> neighbors;
+		std::vector<index_t>::const_iterator neighbor_it;
+		std::vector<index_t> vertices;
+		std::vector<index_t> longedge;
+		diameter_entry_t simplex;
+		index_t dim;
+		index_t lastindex;
+		const ripser& parent;
+
+		intersection_top_coboundary_enumerator(diameter_entry_t _simplex, index_t _dim, const std::vector<index_t>& _neighbors, const ripser& _parent)
+		: neighbors(_neighbors.size()), simplex(_simplex), dim(_dim), parent(_parent) {
+			vertices.resize(dim+1);
+			parent.get_simplex_vertices(get_index(simplex), dim, parent.n, vertices.rbegin());
+			longedge.resize(2);
+			parent.get_simplex_vertices(get_longedge(simplex), 1, parent.n, longedge.rbegin());
+
+			lastindex = vertices[dim];
+			if(longedge[1] == vertices[dim]) {
+				lastindex = vertices[dim - 1];
+				if(longedge[0] == vertices[dim-1]) {
+					if(dim > 1) lastindex = vertices[dim-2];
+					else lastindex = -1;
+				}
+			}
+
+			neighbors.clear();
+			for(index_t j : _neighbors) {
+				if(j <= lastindex) continue;
+
+				if(j > vertices[dim]) {
+					neighbors.push_back(j);
+					continue;
+				} else if (longedge[1] == vertices[dim]) {
+					if(j > vertices[dim-1]) {
+						if (parent.dist(j, vertices[dim]) > get_diameter(simplex))
+							goto dont_add_this_one;
+						for (index_t i = 0; i < dim; i++) {
+							if (parent.dist(vertices[i], j) >= get_diameter(simplex))
+								goto dont_add_this_one;
+						}
+					}
+					if(longedge[0] == vertices[0]) {
+						if(j > lastindex) {
+							for (index_t i = 0; i < dim+1; i++) {
+								if (parent.dist(vertices[i], j) >= get_diameter(simplex))
+									goto dont_add_this_one;
+							}
+						}
+					}
+					neighbors.push_back(j);
+				}
+				dont_add_this_one:;
+			}
+			neighbor_it = neighbors.begin();
+		}
+
+		bool has_next() {
+			return neighbor_it != neighbors.end();
+		}
+
+		std::pair<diameter_entry_t, index_t> next() {
+			index_t j = *neighbor_it++;
+			assert(j > lastindex);
+			index_t newlongedge = get_longedge(simplex);
+			if(newlongedge == -1) {
+				if(dim == 1) newlongedge = get_index(simplex);
+				else parent.compute_longedge(vertices, get_diameter(simplex));
+			}
+			if(j > vertices[dim]) {
+				// no need to change long edge
+				return {diameter_entry_t(get_diameter(simplex),
+				                        get_index(simplex) + parent.binomial_coeff(j, dim+2),
+				                        1,
+				                        newlongedge),
+					j};
+			}
+			if(j > vertices[dim-1]) {
+				return {diameter_entry_t(get_diameter(simplex),
+				                        get_index(simplex) - parent.binomial_coeff(vertices[dim], dim+1) + parent.binomial_coeff(vertices[dim], dim+2) + parent.binomial_coeff(j, dim+1),
+				                        1,
+				                        newlongedge),
+				    j};
+			}
+			if(j > lastindex) {
+				return {diameter_entry_t(get_diameter(simplex),
+				                        get_index(simplex)
+				                            - parent.binomial_coeff(vertices[dim], dim+1) + parent.binomial_coeff(vertices[dim], dim+2)
+				                            - parent.binomial_coeff(vertices[dim-1], dim) + parent.binomial_coeff(vertices[dim-1], dim+1)
+				                            + parent.binomial_coeff(j, dim),
+				                        1,
+				                        newlongedge),
+					j};
+			}
+			assert(false);
+		}
+	};
+
+	class recursive_top_simplex_enumerator {
+	private:
+		std::stack<intersection_top_coboundary_enumerator> intersections;
+		uint8_t target_dim;
+		std::vector<diameter_entry_t> edges;
+		std::vector<diameter_entry_t>::const_iterator edge_it;
+		const ripser& parent;
+	public:
+		explicit recursive_top_simplex_enumerator(ripser& _parent)
+			: intersections(),
+		      target_dim(-1), edges(),
+		      parent(_parent) {
+			auto parent_edges = _parent.get_edges();
+			edges.reserve(parent_edges.size());
+			for(auto& e : parent_edges)
+				edges.push_back(diameter_entry_t(e));
+			std::sort(edges.begin(), edges.end(),
+			          greater_diameter_or_smaller_index<diameter_index_t>);
+		}
+
+		void next_edge() {
+			if((edge_it != edges.end()) && intersections.empty()) {
+				std::vector<index_t> intersection;
+				diameter_entry_t edge = diameter_entry_t(*edge_it++);
+				std::vector<index_t> edge_vertices(2);
+				parent.get_simplex_vertices(get_index(edge), 1, parent.n, edge_vertices.begin());
+				std::vector<index_t> left_intersection, right_intersection;
+				parent.neighborhood(get_diameter(edge), edge_vertices[0], std::back_inserter(left_intersection));
+				parent.neighborhood(get_diameter(edge), edge_vertices[1], std::back_inserter(right_intersection));
+				std::sort(left_intersection.begin(), left_intersection.end());
+				std::sort(right_intersection.begin(), right_intersection.end());
+				std::set_intersection(left_intersection.begin(), left_intersection.end(),
+				          right_intersection.begin(), right_intersection.end(), std::back_inserter(intersection));
+				intersections.push(intersection_top_coboundary_enumerator(edge, 1, intersection, parent));
+			}
+		}
+
+		void set_dim(uint8_t _target_dim) {
+			if(target_dim != _target_dim) {
+				// we're doing a new thing, time to reset our iterators
+				edge_it = edges.begin();
+				next_edge();
+			}
+			target_dim = _target_dim;
+		}
+
+		bool has_next() {
+		restart_search_for_next_simplex:;
+			while (intersections.size() < target_dim-1) {
+				if (intersections.empty()) {
+					next_edge();
+					if (intersections.empty())
+						return false; // edge enumerator exhausted, so we are done
+				} else if (intersections.top().has_next()) {
+					std::pair<diameter_entry_t,index_t> nextentry = intersections.top().next();
+					diameter_entry_t nextsimplex = nextentry.first;
+					index_t nextvertex = nextentry.second;
+					std::vector<index_t> new_neighbors, intersection;
+					parent.neighborhood(get_diameter(intersections.top().simplex), nextvertex,std::back_inserter(new_neighbors));
+					std::sort(new_neighbors.begin(), new_neighbors.end());
+					std::set_intersection(intersections.top().neighbors.begin(), intersections.top().neighbors.end(),
+					          new_neighbors.begin(), new_neighbors.end(),
+					          std::back_inserter(intersection));
+					if(intersection.size() > 0)
+						intersections.push(intersection_top_coboundary_enumerator(nextsimplex, intersections.top().dim+1, intersection, parent));
+				} else {
+					intersections.pop(); // top enumerator is done, remove so we can set up the next one
+				}
+			}
+			if (intersections.top().has_next())
+				return true;
+			else {
+				// top enumerator does not have a next entry, remove and restart
+				intersections.pop();
+				goto restart_search_for_next_simplex; // somehow we have found the end of the top
+				                                      // enumerator without catching it above;
+				                                      // redo.
+			}
+		}
+
+		diameter_entry_t next() {
+			assert(intersections.size() == target_dim-1);
+			return intersections.top().next().first;
+		}
+	};
+#endif
+
 	diameter_entry_t get_zero_pivot_facet(const diameter_entry_t simplex, const index_t dim) {
 		static simplex_boundary_enumerator facets(0, *this);
 		facets.set_simplex(simplex, dim);
@@ -821,30 +1046,19 @@ public:
 		std::vector<diameter_index_t> next_simplices;
 
 #ifdef INORDER
-		static simplex_top_coboundary_enumerator topcofacets(*this);
-#endif
+		//static simplex_top_coboundary_enumerator topcofacets(*this);
+		static recursive_top_simplex_enumerator topcofacets(*this);
+		topcofacets.set_dim(dim);
+		while(topcofacets.has_next()) {
+			auto cofacet = topcofacets.next();
+			if (!is_in_zero_apparent_pair(cofacet, dim) &&
+			    (pivot_column_index.find(get_entry(cofacet)) == pivot_column_index.end()))
+				columns_to_reduce.push_back({get_diameter(cofacet), get_index(cofacet), get_longedge(cofacet)});
+		}
+#else
 		static simplex_coboundary_enumerator cofacets(*this);
 
 		for (diameter_index_t& simplex : simplices) {
-#ifdef INORDER
-			topcofacets.set_simplex(diameter_entry_t(simplex, 1), dim-1);
-			while(topcofacets.has_next()) {
-#ifdef INDICATE_PROGRESS
-				if (std::chrono::steady_clock::now() > next) {
-					std::cerr << clear_line << "assembling " << next_simplices.size()
-					          << " columns (processing " << std::distance(&simplices[0], &simplex)
-					          << "/" << simplices.size() << " simplices)" << std::flush;
-					next = std::chrono::steady_clock::now() + time_step;
-				}
-#endif
-				auto cofacet = topcofacets.next();
-				if(dim < dim_max)
-					next_simplices.push_back({get_diameter(cofacet), get_index(cofacet), get_longedge(cofacet)});
-				if (!is_in_zero_apparent_pair(cofacet, dim) &&
-				    (pivot_column_index.find(get_entry(cofacet)) == pivot_column_index.end()))
-					columns_to_reduce.push_back({get_diameter(cofacet), get_index(cofacet), get_longedge(cofacet)});
-			}
-#else
 			cofacets.set_simplex(diameter_entry_t(simplex, 1), dim - 1);
 
 			while (cofacets.has_next(false)) {
@@ -865,7 +1079,6 @@ public:
 						columns_to_reduce.push_back({get_diameter(cofacet), get_index(cofacet)});
 				}
 			}
-#endif // INORDER
 		}
 		if (dim < dim_max) simplices.swap(next_simplices);
 
@@ -876,6 +1089,7 @@ public:
 
 		std::sort(columns_to_reduce.begin(), columns_to_reduce.end(),
 		          greater_diameter_or_smaller_index<diameter_index_t>);
+#endif // INORDER
 #ifdef INDICATE_PROGRESS
 		std::cerr << clear_line << std::flush;
 #endif
@@ -1110,6 +1324,19 @@ public:
 };
 
 #ifdef INORDER
+template<>
+template<class Out>
+const Out ripser<sparse_distance_matrix>::neighborhood(
+    value_t threshold, index_t vertex, Out out) const {
+	for(auto& entry : this->dist.sorted_neighbors[vertex]) {
+		if(get_diameter(entry) < threshold)
+			*out++ = get_index(entry);
+		else
+			break;
+	}
+	return out;
+}
+
 template<>
 class ripser<sparse_distance_matrix>::simplex_top_coboundary_enumerator {
 	index_t idx_below, idx_above, k;
