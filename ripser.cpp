@@ -897,7 +897,7 @@ public:
 				                        newlongedge),
 					j};
 			}
-			assert(false);
+			return { diameter_entry_t(0, -1, 1, -1), -1 };
 		}
 	};
 
@@ -934,7 +934,7 @@ public:
 				std::sort(right_intersection.begin(), right_intersection.end());
 				std::set_intersection(left_intersection.begin(), left_intersection.end(),
 				          right_intersection.begin(), right_intersection.end(), std::back_inserter(intersection));
-				intersections.push(intersection_top_coboundary_enumerator(edge, 1, intersection, parent));
+				intersections.emplace(edge, 1, intersection, parent);
 			}
 		}
 
@@ -964,8 +964,8 @@ public:
 					std::set_intersection(intersections.top().neighbors.begin(), intersections.top().neighbors.end(),
 					          new_neighbors.begin(), new_neighbors.end(),
 					          std::back_inserter(intersection));
-					if(intersection.size() > 0)
-						intersections.push(intersection_top_coboundary_enumerator(nextsimplex, intersections.top().dim+1, intersection, parent));
+					if(!intersection.empty())
+						intersections.emplace(nextsimplex, intersections.top().dim+1, intersection, parent);
 				} else {
 					intersections.pop(); // top enumerator is done, remove so we can set up the next one
 				}
