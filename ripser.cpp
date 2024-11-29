@@ -686,14 +686,6 @@ public:
 		diameter_entry_t next() {
 			value_t cofacet_diameter = get_diameter(simplex);
 			index_t longedge_index = get_longedge(simplex);
-			for(index_t i = 0; i < distances.size(); i++) {
-				if(distances[i] == cofacet_diameter) {
-					if(longedge_index == -1)
-						longedge_index = parent.get_edge_index(std::max(i,j),std::min(i,j));
-					else
-						longedge_index = std::min(longedge_index, parent.get_edge_index(std::max(i,j), std::min(i,j)));
-				}
-			}
 			index_t cofacet_index = idx_above + binomial_coeff(j--, k + 1) + idx_below;
 			if(j == vertices[dim]) {
 				idx_below -= binomial_coeff(j, k);
@@ -805,7 +797,7 @@ public:
 	class intersection_top_coboundary_enumerator {
 	public:
 		std::vector<index_t> neighbors;
-		std::vector<index_t>::const_iterator neighbor_it;
+		std::vector<index_t>::const_reverse_iterator neighbor_it;
 		std::vector<index_t> vertices;
 		std::vector<index_t> longedge;
 		diameter_entry_t simplex;
@@ -857,11 +849,11 @@ public:
 				}
 				dont_add_this_one:;
 			}
-			neighbor_it = neighbors.begin();
+			neighbor_it = neighbors.rbegin();
 		}
 
 		bool has_next() {
-			return neighbor_it != neighbors.end();
+			return neighbor_it != neighbors.rend();
 		}
 
 		std::pair<diameter_entry_t, index_t> next() {
@@ -1533,6 +1525,8 @@ public:
 			if(cofacet_diameter < dist(j, i)) {
 				cofacet_diameter = dist(j, i);
 				longedge = parent.get_edge_index(std::max(j,i), std::min(j,i));
+			} else if(cofacet_diameter == dist(j,i)) {
+				longedge = std::min(longedge, parent.get_edge_index(std::max(j,i), std::min(j,i)));
 			}
 #else
 			cofacet_diameter = std::max(cofacet_diameter, dist(j, i));
@@ -1635,6 +1629,9 @@ public:
 		index_t longedge = get_longedge(simplex);
 		if(get_diameter(neighbor) > get_diameter(simplex)) {
 			longedge = parent.get_edge_index(std::max(get_index(neighbor),get_index(neighbor_vertex)), std::min(get_index(neighbor), get_index(neighbor_vertex)));
+		} else if (get_diameter(neighbor) == get_diameter(simplex)) {
+			longedge = std::min(longedge,
+				parent.get_edge_index(std::max(get_index(neighbor),get_index(neighbor_vertex)), std::min(get_index(neighbor), get_index(neighbor_vertex))));
 		}
 #endif
 		index_t cofacet_index = idx_above + binomial_coeff(get_index(neighbor), k + 1) + idx_below;
