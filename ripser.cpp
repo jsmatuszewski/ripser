@@ -78,6 +78,10 @@ typedef uint16_t coefficient_t;
 static const std::chrono::milliseconds time_step(40);
 #endif
 
+#ifndef AP_METHOD
+#define AP_METHOD 0
+#endif
+
 static const std::string clear_line("\r\033[K");
 
 static const size_t num_coefficient_bits = 8;
@@ -980,6 +984,7 @@ public:
 	};
 #endif
 
+	// Original implementation of get zero pivot facet
 	diameter_entry_t get_zero_pivot_facet(const diameter_entry_t simplex, const index_t dim) {
 		static simplex_boundary_enumerator facets(0, *this);
 		facets.set_simplex(simplex, dim);
@@ -989,6 +994,68 @@ public:
 		}
 		return diameter_entry_t(-1);
 	}
+
+	//New Implementation of get_zero_pivot_facet based on Theorem 4
+	diameter_entry_t get_zero_pivot_facet_theorem4(const diameter_entry_t simplex, const index_t dim) {
+#ifndef INORDER
+    return get_zero_pivot_facet(simplex, dim);
+#else
+    if (dim <= 1) return get_zero_pivot_facet(simplex, dim);
+
+    std::vector<index_t> vertices(dim + 1);
+    get_simplex_vertices(get_index(simplex), dim, n, vertices.rbegin());
+	
+	//Get the longedge otherwise compute it
+    index_t longedge_index = get_longedge(simplex);
+    if (longedge_index == -1) {
+        longedge_index = compute_longedge(vertices, get_diameter(simplex));
+    }
+
+	//Store vertices of longedge 
+    std::vector<index_t> longedge_vertices(2);
+    get_simplex_vertices(longedge_index, 1, n, longedge_vertices.rbegin());
+
+    const index_t a = longedge_vertices[0];
+    const index_t b = longedge_vertices[1];
+
+    // Theorem 4:
+    // delete v_k where k in {0,1,2} is the minimum index not in the diametral edge.
+    index_t delete_pos = -1;
+
+	//Find the biggest vertex you can delete.
+	for (index_t offset = 0; offset <= dim; ++offset) {
+    	index_t p = dim - offset;
+
+    	if (vertices[p] != a && vertices[p] != b) {
+        	delete_pos = p;
+        	break;
+		}
+	}
+    if (delete_pos == -1) return diameter_entry_t(-1);
+
+	//Calculate index of facet
+    index_t facet_index = 0;
+    index_t facet_pos = 0;
+
+    for (index_t p = 0; p <= dim; ++p) {
+        if (p == delete_pos) continue;
+
+        facet_index += binomial_coeff(vertices[p], facet_pos + 1);
+        ++facet_pos;
+    }
+
+    coefficient_t facet_coefficient =
+        ((delete_pos & 1) ? modulus - 1 : 1) * get_coefficient(simplex) % modulus;
+	
+	//Return zero pivot facet 
+    return diameter_entry_t(
+        get_diameter(simplex),
+        facet_index,
+        facet_coefficient,
+        longedge_index
+    );
+#endif
+}
 
 	diameter_entry_t get_zero_pivot_cofacet(const diameter_entry_t simplex, const index_t dim) {
 #ifdef INORDER
@@ -1004,21 +1071,238 @@ public:
 		return diameter_entry_t(-1);
 	}
 
+	//New Implementation of get_zero_pivot_cofacet based on Theorem 5 in the paper
+	diameter_entry_t get_zero_pivot_cofacet_theorem5_candidate(const diameter_entry_t simplex, const index_t dim) {
+#ifndef INORDER
+    return get_zero_pivot_cofacet(simplex, dim);
+#else
+    if (dim < 2) return get_zero_pivot_cofacet(simplex, dim);
+
+    const value_t alpha = get_diameter(simplex);
+
+    std::vector<index_t> vertices(dim + 1);
+    get_simplex_vertices(get_index(simplex), dim, n, vertices.rbegin());
+
+    index_t longedge_index = get_longedge(simplex);
+    if (longedge_index == -1) {
+        longedge_index = compute_longedge(vertices, alpha);
+    }
+
+    // Theorem 5:
+    // Search through vertices > the second to last largest vertex 
+    const index_t cutoff = vertices[dim - 2];
+
+    for (index_t u = n - 1; u > cutoff; --u) {
+        bool already_in_simplex = false;
+
+        for (index_t p = 0; p <= dim; ++p) {
+            if (vertices[p] == u) {
+                already_in_simplex = true;
+                break;
+            }
+        }
+
+        if (already_in_simplex) continue;
+
+		//Check new candidate vertex is within alpha of current vertices
+        bool close_to_all = true;
+
+        for (index_t p = 0; p <= dim; ++p) {
+            if (dist(u, vertices[p]) > alpha) {
+                close_to_all = false;
+                break;
+            }
+        }
+
+        if (!close_to_all) continue;
+
+        std::vector<index_t> cofacet_vertices;
+        cofacet_vertices.reserve(dim + 2);
+
+        index_t insert_pos = -1;
+        bool inserted = false;
+
+        for (index_t p = 0; p <= dim; ++p) {
+            if (!inserted && u < vertices[p]) {
+                insert_pos = cofacet_vertices.size();
+                cofacet_vertices.push_back(u);
+                inserted = true;
+            }
+
+            cofacet_vertices.push_back(vertices[p]);
+        }
+
+        if (!inserted) {
+            insert_pos = cofacet_vertices.size();
+            cofacet_vertices.push_back(u);
+        }
+
+        index_t cofacet_index = 0;
+
+        for (index_t p = 0; p < static_cast<index_t>(cofacet_vertices.size()); ++p) {
+            cofacet_index += binomial_coeff(cofacet_vertices[p], p + 1);
+        }
+
+        coefficient_t cofacet_coefficient =
+            ((insert_pos & 1) ? modulus - 1 : 1) * get_coefficient(simplex) % modulus;
+
+		//Return cofacet 
+        return diameter_entry_t(
+            alpha,
+            cofacet_index,
+            cofacet_coefficient,
+            longedge_index
+        );
+    }
+
+    return diameter_entry_t(-1);
+#endif
+}
+
 	diameter_entry_t get_zero_apparent_facet(const diameter_entry_t simplex, const index_t dim) {
-		diameter_entry_t facet = get_zero_pivot_facet(simplex, dim);
-		return ((get_index(facet) != -1) &&
-		        (get_index(get_zero_pivot_cofacet(facet, dim - 1)) == get_index(simplex)))
-		           ? facet
-		           : diameter_entry_t(-1);
-	}
+#if AP_METHOD == 3 || AP_METHOD == 4 || AP_METHOD == 5
+    diameter_entry_t facet = get_zero_pivot_facet_theorem4(simplex, dim);
+#else
+    diameter_entry_t facet = get_zero_pivot_facet(simplex, dim);
+#endif
+
+    if (get_index(facet) == -1) return diameter_entry_t(-1);
+
+#if AP_METHOD == 4
+    diameter_entry_t cofacet = get_zero_pivot_cofacet_theorem5_candidate(facet, dim - 1);
+#elif AP_METHOD == 5
+    diameter_entry_t cofacet = get_zero_pivot_cofacet_theorem5_intersection(facet, dim - 1);
+#else
+    diameter_entry_t cofacet = get_zero_pivot_cofacet(facet, dim - 1);
+#endif
+
+    return (get_index(cofacet) == get_index(simplex))
+        ? facet
+        : diameter_entry_t(-1);
+}
+
+	diameter_entry_t get_zero_pivot_cofacet_theorem5_intersection(const diameter_entry_t simplex, const index_t dim) {
+#ifndef INORDER
+    return get_zero_pivot_cofacet(simplex, dim);
+#else
+    if (dim < 2) return get_zero_pivot_cofacet(simplex, dim);
+
+    const value_t alpha = get_diameter(simplex);
+
+    std::vector<index_t> vertices(dim + 1);
+    get_simplex_vertices(get_index(simplex), dim, n, vertices.rbegin());
+
+    index_t longedge_index = get_longedge(simplex);
+    if (longedge_index == -1) {
+        longedge_index = compute_longedge(vertices, alpha);
+    }
+
+    // Theorem 5 intersection method...
+    const index_t cutoff = vertices[dim - 2];
+
+    // Build candidate set by intersecting closed alpha-neighborhoods
+    std::vector<index_t> candidates;
+
+    for (index_t u = n - 1; u > cutoff; --u) {
+        bool already_in_simplex = false;
+
+        for (index_t p = 0; p <= dim; ++p) {
+            if (vertices[p] == u) {
+                already_in_simplex = true;
+                break;
+            }
+        }
+
+        if (already_in_simplex) continue;
+
+        if (dist(u, vertices[0]) <= alpha) {
+            candidates.push_back(u);
+        }
+    }
+
+    for (index_t i = 1; i <= dim; ++i) {
+        std::vector<index_t> next_candidates;
+        next_candidates.reserve(candidates.size());
+
+        for (index_t u : candidates) {
+            if (dist(u, vertices[i]) <= alpha) {
+                next_candidates.push_back(u);
+            }
+        }
+
+        candidates.swap(next_candidates);
+
+        if (candidates.empty()) {
+            return diameter_entry_t(-1);
+        }
+    }
+
+    // candidates are in descending order because we scanned from n - 1 downward
+    // The first remaining candidate is therefore the greatest valid u
+    const index_t u = candidates[0];
+
+    std::vector<index_t> cofacet_vertices;
+    cofacet_vertices.reserve(dim + 2);
+
+    index_t insert_pos = -1;
+    bool inserted = false;
+
+    for (index_t p = 0; p <= dim; ++p) {
+        if (!inserted && u < vertices[p]) {
+            insert_pos = cofacet_vertices.size();
+            cofacet_vertices.push_back(u);
+            inserted = true;
+        }
+
+        cofacet_vertices.push_back(vertices[p]);
+    }
+
+    if (!inserted) {
+        insert_pos = cofacet_vertices.size();
+        cofacet_vertices.push_back(u);
+    }
+
+    index_t cofacet_index = 0;
+
+    for (index_t p = 0; p < static_cast<index_t>(cofacet_vertices.size()); ++p) {
+        cofacet_index += binomial_coeff(cofacet_vertices[p], p + 1);
+    }
+
+    coefficient_t cofacet_coefficient =
+        ((insert_pos & 1) ? modulus - 1 : 1) * get_coefficient(simplex) % modulus;
+
+    return diameter_entry_t(
+        alpha,
+        cofacet_index,
+        cofacet_coefficient,
+        longedge_index
+    );
+#endif
+}
 
 	diameter_entry_t get_zero_apparent_cofacet(const diameter_entry_t simplex, const index_t dim) {
-		diameter_entry_t cofacet = get_zero_pivot_cofacet(simplex, dim);
-		return ((get_index(cofacet) != -1) &&
-		        (get_index(get_zero_pivot_facet(cofacet, dim + 1)) == get_index(simplex)))
-		           ? cofacet
-		           : diameter_entry_t(-1);
-	}
+#if AP_METHOD == 0 || AP_METHOD == 3
+    diameter_entry_t cofacet = get_zero_pivot_cofacet(simplex, dim);
+#elif AP_METHOD == 1 || AP_METHOD == 4
+    diameter_entry_t cofacet = get_zero_pivot_cofacet_theorem5_candidate(simplex, dim);
+#elif AP_METHOD == 2 || AP_METHOD == 5
+    diameter_entry_t cofacet = get_zero_pivot_cofacet_theorem5_intersection(simplex, dim);
+#else
+#error "Unknown AP_METHOD"
+#endif
+
+    if (get_index(cofacet) == -1) return diameter_entry_t(-1);
+
+#if AP_METHOD == 4 || AP_METHOD == 5
+    diameter_entry_t facet = get_zero_pivot_facet_theorem4(cofacet, dim + 1);
+#else
+    diameter_entry_t facet = get_zero_pivot_facet(cofacet, dim + 1);
+#endif
+
+    return (get_index(facet) == get_index(simplex))
+        ? cofacet
+        : diameter_entry_t(-1);
+}
 
 	bool is_in_zero_apparent_pair(const diameter_entry_t simplex, const index_t dim) {
 		return (get_index(get_zero_apparent_cofacet(simplex, dim)) != -1) ||
